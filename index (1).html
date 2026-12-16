@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chess Game</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#22262b;color:#eee;text-align:center}
+#board{display:grid;grid-template-columns:repeat(8,1fr);width:min(94vw,75vh);aspect-ratio:1;margin:auto}
+.sq{border:0;padding:0;font-size:min(9vw,7.5vh);line-height:1;background:#eed9b7;color:#000;cursor:pointer;aspect-ratio:1}
+.dark{background:#a97c5a}.w{color:#fff;text-shadow:0 0 3px #000,0 0 2px #000}
+.sel{background:#f4e04d}.hint{box-shadow:inset 0 0 0 4px #2e8b57}.check{background:#e25b4f}
+.bar{margin:10px}button.b,select{font-size:1rem;padding:6px 10px;margin:4px}
+</style>
+</head>
+<body>
+<h1>Chess</h1>
+<div id="status" class="bar" aria-live="polite"></div>
+<div id="board"></div>
+<div class="bar">
+<select id="mode"><option value="2">Two players</option><option value="1">Play vs computer (you are White)</option></select>
+<button class="b" id="new">New game</button><button class="b" id="undo">Undo</button>
+<label>Promote to <select id="promo"><option value="q">Queen</option><option value="r">Rook</option><option value="b">Bishop</option><option value="n">Knight</option></select></label>
+</div>
+<script>
+const G={k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'},VAL={p:1,n:3,b:3,r:5,q:9,k:0};
+const $=id=>document.getElementById(id);
+let S,hist,sel=null,timer;
+
+// White pieces are uppercase, black lowercase. Square 0 is a8.
+function start(){return{b:[...'rnbqkbnrpppppppp'+'.'.repeat(32)+'PPPPPPPPRNBQKBNR'],t:'w',c:'KQkq',ep:-1,half:0}}
+const col=p=>p==='.'?null:p===p.toUpperCase()?'w':'b';
+const other=c=>c==='w'?'b':'w';
+const KN=[[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]];
+const DIAG=[[1,1],[1,-1],[-1,1],[-1,-1]],ORTH=[[1,0],[-1,0],[0,1],[0,-1]];
+const at=(r,f)=>r>=0&&r<8&&f>=0&&f<8?r*8+f:-1;
+
+function attacked(b,i,by){
+  const r=i>>3,f=i%8,is=(j,types)=>j>=0&&col(b[j])===by&&types.includes(b[j].toLowerCase());
+  const pr=r+(by==='w'?1:-1);
+  if(is(at(pr,f-1),'p')||is(at(pr,f+1),'p'))return true;
+  if(KN.some(([x,y])=>is(at(r+x,f+y),'n')))return true;
+  if([...DIAG,...ORTH].some(([x,y])=>is(at(r+x,f+y),'k')))return true;
+  for(const [dirs,types] of [[DIAG,'bq'],[ORTH,'rq']])
+    for(const [x,y] of dirs)
+      for(let n=1,j;(j=at(r+x*n,f+y*n))>=0;n++)
+        if(b[j]!=='.'){if(is(j,types))return true;break}
+  return false;
+}
+const inCheck=(s,c)=>attacked(s.b,s.b.indexOf(c==='w'?'K':'k'),other(c));
+
+function pseudo(s){
+  const out=[],me=s.t,b=s.b;
+  b.forEach((p,i)=>{
+    if(col(p)!==me)return;
+    const r=i>>3,f=i%8,t=p.toLowerCase();
+    const add=(to,x={})=>out.push({from:i,to,...x});
+    if(t==='p'){
+      const d=me==='w'?-1:1,one=at(r+d,f);
+      if(one>=0&&b[one]==='.'){
+        add(one);
+        if(r===(me==='w'?6:1)&&b[at(r+2*d,f)]==='.')add(at(r+2*d,f),{double:true});
+      }
+      for(const df of[-1,1]){
+        const j=at(r+d,f+df);
+        if(j<0)continue;
+        if(col(b[j])===other(me))add(j);
+        else if(j===s.ep)add(j,{ep:true});
+      }
+      return;
+    }
+    const dirs=t==='n'?KN:t==='b'?DIAG:t==='r'?ORTH:[...DIAG,...ORTH];
+    for(const [x,y] of dirs)
+      for(let n=1,j;(j=at(r+x*n,f+y*n))>=0;n++){
+        if(col(b[j])===me)break;
+        add(j);
+        if(b[j]!=='.'||t==='n'||t==='k')break;
+      }
+    if(t==='k'){
+      const home=me==='w'?60:4,en=other(me);
+      if(i!==home||attacked(b,i,en))return;
+      if(s.c.includes(me==='w'?'K':'k')&&b[i+1]==='.'&&b[i+2]==='.'&&!attacked(b,i+1,en))add(i+2,{castle:[i+3,i+1]});
+      if(s.c.includes(me==='w'?'Q':'q')&&b[i-1]==='.'&&b[i-2]==='.'&&b[i-3]==='.'&&!attacked(b,i-1,en))add(i-2,{castle:[i-4,i-1]});
+    }
+  });
+  return out;
+}
+
+function apply(s,m,promo='q'){
+  const b=s.b.slice(),p=b[m.from],pawn=p.toLowerCase()==='p',cap=b[m.to]!=='.';
+  b[m.to]=p;b[m.from]='.';
+  if(m.ep)b[m.to+(s.t==='w'?8:-8)]='.';
+  if(m.castle){b[m.castle[1]]=b[m.castle[0]];b[m.castle[0]]='.'}
+  if(pawn&&(m.to<8||m.to>55))b[m.to]=s.t==='w'?promo.toUpperCase():promo;
+  let c=s.c;
+  for(const [sq,flags] of [[60,'KQ'],[4,'kq'],[63,'K'],[56,'Q'],[7,'k'],[0,'q']])
+    if(m.from===sq||m.to===sq)for(const x of flags)c=c.replace(x,'');
+  return{b,c,t:other(s.t),ep:m.double?(m.from+m.to)/2:-1,half:pawn||cap||m.ep?0:s.half+1};
+}
+const legal=s=>pseudo(s).filter(m=>!inCheck(apply(s,m),s.t));
+
+const key=s=>{
+  const ep=legal(s).some(m=>m.ep)?s.ep:-1;
+  return s.b.join('')+s.t+s.c+ep;
+};
+function result(){
+  if(!legal(S).length)return inCheck(S,S.t)?'Checkmate! '+(S.t==='w'?'Black':'White')+' wins':'Stalemate: draw';
+  if(S.half>=100)return 'Draw: 50-move rule';
+  const k=key(S);
+  if([...hist,S].filter(x=>key(x)===k).length>=3)return 'Draw: threefold repetition';
+  const rest=S.b.map((p,i)=>[p.toLowerCase(),((i>>3)+i)%2]).filter(([p])=>p!=='.'&&p!=='k');
+  if(!rest.length||(rest.length===1&&'bn'.includes(rest[0][0]))||rest.every(([p,c])=>p==='b'&&c===rest[0][1]))return 'Draw: insufficient material';
+  return null;
+}
+
+function draw(){
+  const end=result(),moves=sel===null||end?[]:legal(S).filter(m=>m.from===sel);
+  $('status').textContent=end||(S.t==='w'?'White':'Black')+' to move'+(inCheck(S,S.t)?' (check)':'');
+  $('board').innerHTML='';
+  S.b.forEach((p,i)=>{
+    const e=document.createElement('button');
+    e.className='sq'+(((i>>3)+i)%2?' dark':'')+(col(p)==='w'?' w':'')+(i===sel?' sel':'')+(moves.some(m=>m.to===i)?' hint':'')+(p.toLowerCase()==='k'&&inCheck(S,col(p))?' check':'');
+    e.textContent=p==='.'?'':G[p.toLowerCase()]+'\uFE0E';
+    e.onclick=()=>click(i);
+    $('board').appendChild(e);
+  });
+}
+function play(m,promo){hist.push(S);S=apply(S,m,promo);sel=null;draw()}
+const botTurn=()=>$('mode').value==='1'&&S.t==='b';
+function click(i){
+  if(result()||botTurn())return;
+  const m=sel!==null&&legal(S).find(x=>x.from===sel&&x.to===i);
+  if(m){play(m,$('promo').value);if(botTurn())timer=setTimeout(bot,400)}
+  else{sel=col(S.b[i])===S.t?i:null;draw()}
+}
+// Simple computer: takes mate or the best capture, avoids losing the moved piece.
+function bot(){
+  if(result())return;
+  let best,top=-1e9;
+  for(const m of legal(S)){
+    const n=apply(S,m),v=p=>VAL[p.toLowerCase()]||0;
+    let score=v(S.b[m.to])+Math.random()*.5;
+    if(attacked(n.b,m.to,n.t))score-=v(n.b[m.to]);
+    if(inCheck(n,n.t)&&!legal(n).length)score=1000;
+    if(score>top){top=score;best=m}
+  }
+  play(best,'q');
+}
+function reset(){clearTimeout(timer);S=start();hist=[];sel=null;draw()}
+$('new').onclick=reset;
+$('mode').onchange=reset;
+$('undo').onclick=()=>{
+  clearTimeout(timer);
+  if(!hist.length)return;
+  S=hist.pop();
+  if(botTurn()&&hist.length)S=hist.pop();
+  sel=null;draw();
+};
+reset();
+</script>
+</body>
+</html>
